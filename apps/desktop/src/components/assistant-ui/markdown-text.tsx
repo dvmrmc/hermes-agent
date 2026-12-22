@@ -45,14 +45,17 @@ import { preprocessMarkdown } from '@/lib/markdown-preprocess'
 import {
   isBlockedRemoteFileMediaPath,
   isFileMediaPath,
+  isLocalFilesystemImageTarget,
   isMarkdownDocumentPath,
+  isRelativeFileLinkTarget,
   mediaImagePathFromMarkdownHref,
   mediaKind,
+  mediaMarkdownHref,
   mediaName,
   mediaPathFromMarkdownHref,
   validImageDimensions
 } from '@/lib/media'
-import { previewTargetFromMarkdownHref } from '@/lib/preview-targets'
+import { previewMarkdownHref, previewTargetFromMarkdownHref } from '@/lib/preview-targets'
 import { remarkSoftBreaks } from '@/lib/remark-soft-breaks'
 import { remarkWrittenListNumbers } from '@/lib/remark-written-list-numbers'
 import { sessionRefFromMarkdownHref } from '@/lib/session-refs'
@@ -89,12 +92,54 @@ const mathPlugin = createMemoizedMathPlugin({ singleDollarTextMath: true })
 // highlighter (shiki-highlighter.tsx) and a plugin would be dead weight.
 const PLUGINS = { math: mathPlugin }
 
+interface MarkdownNode {
+  children?: MarkdownNode[]
+  properties?: Record<string, unknown>
+  type: string
+  url?: string
+  value?: string
+}
+
+// File links whose text `preprocessMarkdown` cannot match whole: relative targets (`docs/guide.md`,
+// `main.py:42`), inline-code labels, titles, parentheses. Runs before the URL hardener, which refuses them.
+function remarkFileLinks() {
+  return function visit(node: MarkdownNode): void {
+    if (node.type === 'link' && node.url) {
+      const relative = isRelativeFileLinkTarget(node.url)
+
+      if (relative || isLocalFilesystemImageTarget(node.url)) {
+        // The preview resolves against the session's cwd; the inline player needs a rooted path.
+        node.url =
+          relative || mediaKind(node.url) === 'file' ? previewMarkdownHref(node.url) : mediaMarkdownHref(node.url)
+      }
+    }
+
+    node.children?.forEach(visit)
+  }
+}
+
 const REMARK_PLUGINS = [
   ...Object.values(defaultRemarkPlugins),
+  remarkFileLinks,
   remarkTranscriptDirectives,
   remarkSoftBreaks,
   remarkWrittenListNumbers
 ]
+
+// Streamdown's URL hardener turns a refused link into inert text reading "label [blocked]". Most are
+// ordinary links the model wrote, so keep the inert text and drop the suffix (#166225).
+function rehypePlainRefusedLinks() {
+  return function visit(node: MarkdownNode): void {
+    if (String(node.properties?.title ?? '').startsWith('Blocked URL:') && node.children?.at(-1)?.value === ' [blocked]') {
+      node.children.pop()
+      delete node.properties?.title
+    }
+
+    node.children?.forEach(visit)
+  }
+}
+
+const REHYPE_PLUGINS = [rehypePlainRefusedLinks]
 
 // Replaces Streamdown's `parseIncompleteMarkdown` (full-text remend per
 // flush) with a tail-bounded repair. Must stay module-scope so the prop
@@ -281,6 +326,14 @@ function renderInternalMarkdownLink(href: string | undefined, children: ReactNod
   const sessionRef = sessionRefFromMarkdownHref(href)
 
   return sessionRef ? <SessionRefLink value={sessionRef} /> : null
+}
+
+/** A Bot Mode room has no working directory of its own, so a relative file link there would open
+ *  against whichever chat is active. It stays plain text. */
+function RoomMarkdownLink(props: ComponentProps<'a'>) {
+  const target = previewTargetFromMarkdownHref(props.href)
+
+  return target && isRelativeFileLinkTarget(target) ? <span>{props.children}</span> : <MarkdownLink {...props} />
 }
 
 function MarkdownLink({ children, className, href, ...props }: ComponentProps<'a'>) {
@@ -737,7 +790,7 @@ function MarkdownTextSurface({
               {decorateText ? decorateText(children) : children}
             </MarkdownParagraph>
           ),
-        a: previewOnly ? PreviewOnlyMarkdownLink : MarkdownLink,
+        a: previewOnly ? PreviewOnlyMarkdownLink : disableArtifacts ? RoomMarkdownLink : MarkdownLink,
         // Inline code must not vote when an ancestor resolves `dir="auto"`
         // (HTML's algorithm skips descendants that carry their own dir),
         // mirroring the CSS isolate that already keeps it out of the
@@ -863,6 +916,7 @@ function MarkdownTextSurface({
             }
             plugins={PLUGINS}
             preprocess={preprocessWithTailRepair}
+            rehypePlugins={REHYPE_PLUGINS}
             remarkPlugins={REMARK_PLUGINS}
           />
         </TextMessagePartProvider>

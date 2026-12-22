@@ -1,4 +1,4 @@
-import { fileUrlToNativePath, pathToFileUrl } from '@hermes/shared'
+import { fileUrlToNativePath, pathToFileUrl, withoutLineReference } from '@hermes/shared'
 import DOMPurify from 'dompurify'
 
 import {
@@ -872,6 +872,8 @@ export function localPreviewTarget(rawTarget: string, cwd?: string | null): Prev
   } else if (!raw.startsWith('/') && !isWindowsAbsolutePath(raw) && cwd) {
     path = joinPath(cwd, raw)
   }
+
+  path = withoutLineReference(path) ?? path
 
   const classified = classifyLocalPreviewFile(path)
 

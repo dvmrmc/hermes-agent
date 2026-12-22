@@ -13,6 +13,7 @@ import {
   DATA_URL_READ_MAX_MAX_MB,
   DATA_URL_READ_MIN_MAX_MB
 } from '../../shared/src/data-url-read-max'
+import { withoutLineReference } from '../../shared/src/file-url'
 
 import { directoryExists, fileExists } from './fs-probes'
 import { percentDecodedResolvedPathCandidate } from './percent-path-candidate'
@@ -844,6 +845,16 @@ export function resolvePreviewFilePath(
     if (decoded && (!automatic || !isNetworkShare(decoded)) && (fileExists(decoded) || directoryExists(decoded))) {
       resolved = decoded
     }
+  }
+
+  // Agents point at code as `main.py:42`; when no file has that literal name, open the file it names.
+  const bare = fileExists(resolved) || directoryExists(resolved) ? null : withoutLineReference(raw)
+
+  if (bare) {
+    const bareTarget = withoutLineReference(target) ?? target
+    const file = resolvePreviewFilePath(bare, bareTarget, base, home, hermesHome, automatic)
+
+    return fileExists(file) ? file : resolved
   }
 
   return resolved
